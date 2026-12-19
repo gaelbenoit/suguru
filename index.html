@@ -59,7 +59,7 @@ header.top{width:100%;display:flex;flex-wrap:wrap;gap:10px;align-items:center;ju
 .cell:nth-child(57){border-bottom-left-radius:7px}.cell:nth-child(64){border-bottom-right-radius:7px}
 .cell.given{color:var(--given)}
 .cell.peer::after{content:"";position:absolute;inset:0;background:rgba(255,255,255,.08);pointer-events:none}
-.cell.sel{box-shadow:inset 0 0 0 3px var(--accent);z-index:1}
+.cell.sel{background-image:linear-gradient(rgba(255,255,255,.3),rgba(255,255,255,.3))}
 .cell.same .v{text-shadow:0 0 14px rgba(255,255,255,.7)}
 .cell.conflict .v{color:var(--bad)}
 .cell.wrong::before{content:"";position:absolute;inset:0;background:var(--bad);animation:flash .7s ease-in-out 3;pointer-events:none}
@@ -463,7 +463,7 @@ function layout(){
   const T='var(--thick) solid var(--sep)',t='1px solid rgba(0,0,0,.25)';
   for(let i=0;i<64;i++){
     const r=i>>3,c=i&7,g=P.regionOf[i],el=cellEls[i];
-    el.style.background=PALETTE[P.colors[g]%PALETTE.length];
+    el.style.backgroundColor=PALETTE[P.colors[g]%PALETTE.length];
     el.style.borderTop=r>0&&P.regionOf[i-8]!==g?T:'0';
     el.style.borderLeft=c>0&&P.regionOf[i-1]!==g?T:'0';
     el.style.borderBottom=r<7?(P.regionOf[i+8]!==g?T:t):'0';
