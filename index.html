@@ -722,7 +722,10 @@ document.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&(k==='z'||k==='Z')){e.preventDefault();e.shiftKey?redo():undo();return;}
   if((e.ctrlKey||e.metaKey)&&(k==='y'||k==='Y')){e.preventDefault();redo();return;}
   if(e.ctrlKey||e.metaKey||e.altKey)return;
-  if(k>='1'&&k<='5'){input(+k);return;}
+  // Chiffres : rangée du haut (même en AZERTY, sans Maj), pavé numérique, ou touche qui donne déjà un chiffre
+  const m=/^(?:Digit|Numpad)([1-5])$/.exec(e.code||'');
+  const dg=m?+m[1]:(k>='1'&&k<='5'?+k:0);
+  if(dg){e.preventDefault();input(dg);return;}
   if(k==='Backspace'||k==='Delete'||k==='0'){e.preventDefault();erase();return;}
   if(k==='n'||k==='N'){notesMode=!notesMode;render();return;}
   if(k==='h'||k==='H'){hint();return;}
