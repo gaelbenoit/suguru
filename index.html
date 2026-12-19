@@ -97,6 +97,7 @@ header.top{width:100%;display:flex;flex-wrap:wrap;gap:10px;align-items:center;ju
 .tool:hover{background:var(--surface2);color:var(--text)}
 .tool:disabled{opacity:.35;cursor:default}
 .tool[aria-pressed="true"]{background:var(--accent);color:#1b1600;border-color:var(--accent)}
+.tool.wide{width:100%;flex-direction:row;gap:8px;font-size:.85rem;padding:10px}
 .more{display:flex;gap:8px}
 .more button{flex:1;border:1px solid var(--line);background:none;border-radius:10px;padding:8px;font-size:.82rem;font-weight:700;color:var(--muted)}
 .more button:hover{color:var(--text);background:var(--surface)}
@@ -161,6 +162,7 @@ dialog .ghost{border:1px solid var(--line);background:none;padding:8px 14px;bord
         <button class="tool" id="bHint" title="Indice (H)"><svg viewBox="0 0 24 24"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M15.1 14c.2-1 .7-1.7 1.4-2.5A5.9 5.9 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.2 1.5 1.4 2.5"/></svg>Indice</button>
         <button class="tool" id="bCheck" title="Vérifier"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>Vérifier</button>
       </div>
+      <button class="tool wide" id="bMulti" aria-pressed="false" title="Chaque touche ajoute ou retire une case de la sélection (comme Ctrl+clic)"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M17.5 14v7M14 17.5h7"/></svg>Sélection multiple</button>
       <div class="more">
         <button id="bAuto" title="Remplit les notes de toutes les cases vides">Notes auto</button>
         <button id="bReset">Recommencer</button>
@@ -178,6 +180,7 @@ dialog .ghost{border:1px solid var(--line);background:none;padding:8px 14px;bord
       <li>Deux cases qui se touchent, même par un coin, n'ont jamais le même chiffre.</li>
       <li>Chaque grille a une solution unique, trouvable par la seule logique, sans jamais deviner.</li>
     </ul>
+    <p>Sélection : un double-clic sur une case sélectionne toutes les cases vides de sa zone. <kbd>Ctrl</kbd>+clic (ou le bouton « Sélection multiple » sur téléphone) ajoute ou retire des cases. Quand plusieurs cases sont sélectionnées, les chiffres s'ajoutent en notes dans toutes à la fois ; un second appui les retire. <kbd>Échap</kbd> annule la sélection.</p>
     <p>Clavier : <kbd>1</kbd>–<kbd>5</kbd> pour jouer, flèches pour se déplacer, <kbd>N</kbd> pour les notes, <kbd>Suppr</kbd> pour effacer, <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd>, <kbd>H</kbd> pour un indice. La partie en cours est gardée dans le navigateur.</p>
   </details>
 </div>
@@ -422,7 +425,7 @@ const $=s=>document.querySelector(s);
 const KEY='suguru.v1';
 const PALETTE=['#a8283d','#1e3c84','#557f25','#7d2c83','#18756c','#b5602a','#4e5b6e'];
 const LABEL={facile:'Facile',moyen:'Moyen',difficile:'Difficile'};
-let P=null,S=null,sel=-1,notesMode=false,undoS=[],redoS=[],diff='moyen',loading=false,reqId=0;
+let P=null,S=null,sel=-1,selSet=new Set(),multiMode=false,lastTap={i:-1,t:0},notesMode=false,undoS=[],redoS=[],diff='moyen',loading=false,reqId=0;
 let flash=new Set(),flashT=0,toastT=0;
 let opts={conflicts:true,clean:true};
 
@@ -446,9 +449,10 @@ function requestPuzzle(d){
 const boardEl=$('#board'),cellEls=[];
 for(let i=0;i<64;i++){
   const d=document.createElement('div');d.className='cell';d.setAttribute('role','gridcell');
-  d.addEventListener('pointerdown',e=>{e.preventDefault();select(i);});
+  d.addEventListener('pointerdown',e=>{e.preventDefault();tap(i,e);});
   boardEl.appendChild(d);cellEls.push(d);
 }
+boardEl.addEventListener('contextmenu',e=>e.preventDefault());
 const padBtns=[...document.querySelectorAll('#pad button')];
 
 const value=i=>P.givens[i]||S.values[i];
@@ -481,12 +485,13 @@ function conflicts(){
 function render(){
   if(!P)return;
   const bad=opts.conflicts?conflicts():new Set();
-  const sv=sel>=0?value(sel):0;
+  const single=selSet.size===1&&sel>=0;
+  const sv=single?value(sel):0;
   const peers=new Set();
-  if(sel>=0){for(const j of P.regions[P.regionOf[sel]])peers.add(j);for(const j of core.NB[sel])peers.add(j);}
+  if(single){for(const j of P.regions[P.regionOf[sel]])peers.add(j);for(const j of core.NB[sel])peers.add(j);}
   for(let i=0;i<64;i++){
     const el=cellEls[i],v=value(i),g=!!P.givens[i];
-    el.className='cell'+(g?' given':'')+(i===sel?' sel':'')+(peers.has(i)&&i!==sel?' peer':'')
+    el.className='cell'+(g?' given':'')+(selSet.has(i)?' sel':'')+(peers.has(i)&&i!==sel?' peer':'')
       +(sv&&v===sv&&i!==sel?' same':'')+(bad.has(i)&&!g?' conflict':'')+(flash.has(i)?' wrong':'')
       +(S.hinted[i]&&!g&&v?' hint':'');
     let h='';
@@ -499,10 +504,12 @@ function render(){
     if(el._h!==h){el.innerHTML=h;el._h=h;}
     el.setAttribute('aria-label','Ligne '+((i>>3)+1)+', colonne '+((i&7)+1)+', zone de '+size(i)+' : '+(v||'vide'));
   }
-  const sz=sel>=0?size(sel):5;
+  let sz=selSet.size?0:5;
+  for(const i of selSet)sz=Math.max(sz,size(i));
   padBtns.forEach((b,k)=>b.classList.toggle('dim',k+1>sz));
   $('#bNotes').setAttribute('aria-pressed',String(notesMode));
-  $('#panel').classList.toggle('notes-on',notesMode);
+  $('#bMulti').setAttribute('aria-pressed',String(multiMode));
+  $('#panel').classList.toggle('notes-on',notesMode||selSet.size>1);
   $('#bUndo').disabled=!undoS.length;$('#bRedo').disabled=!redoS.length;
   $('#info').textContent=LABEL[P.difficulty]+' · '+P.clues+' chiffres donnés';
   $('#timer').textContent=fmt(S.elapsed);
@@ -524,9 +531,33 @@ function snap(){return {v:S.values.slice(),n:S.notes.slice(),h:S.hinted.slice()}
 function restore(s){S.values=s.v;S.notes=s.n;S.hinted=s.h;}
 function push(){undoS.push(snap());if(undoS.length>400)undoS.shift();redoS=[];}
 function after(){render();save();checkWin();}
-function editable(){return P&&S&&!S.done&&!loading&&sel>=0&&!P.givens[sel];}
+function setSingle(i){sel=i;selSet=i>=0?new Set([i]):new Set();}
+function targets(){
+  if(!P||!S||S.done||loading)return [];
+  return [...selSet].filter(i=>!P.givens[i]);
+}
 
-function select(i){if(!P||loading)return;sel=i;render();}
+/* Clic : sélectionne une case. Ctrl/Cmd+clic ou mode multiple : ajoute/retire.
+   Double-clic : sélectionne toutes les cases vides de la zone. */
+function tap(i,e){
+  if(!P||loading)return;
+  const now=Date.now(),dbl=lastTap.i===i&&now-lastTap.t<400;
+  lastTap={i,t:dbl?0:now};
+  const add=e.ctrlKey||e.metaKey||e.shiftKey||multiMode;
+  if(dbl){
+    const cells=P.regions[P.regionOf[i]].filter(j=>!value(j));
+    if(cells.length){
+      if(!add)selSet=new Set();
+      for(const j of cells)selSet.add(j);
+      sel=cells.indexOf(i)>=0?i:cells[0];
+    }else setSingle(i);
+  }else if(add&&selSet.size){
+    if(selSet.has(i)){
+      if(selSet.size>1){selSet.delete(i);if(sel===i)sel=[...selSet][0];}
+    }else{selSet.add(i);sel=i;}
+  }else setSingle(i);
+  render();
+}
 
 function cleanNotes(i,d){
   const b=1<<d;
@@ -535,23 +566,36 @@ function cleanNotes(i,d){
 }
 
 function input(d){
-  if(!editable())return;
+  const t=targets();
+  if(!t.length)return;
+  if(selSet.size>1){
+    // Plusieurs cases : le chiffre s'ajoute en note partout (ou se retire s'il y est déjà partout)
+    const tt=t.filter(i=>!S.values[i]&&d<=size(i));
+    if(!tt.length)return;
+    const b=1<<d,all=tt.every(i=>S.notes[i]&b);
+    push();
+    for(const i of tt){if(all)S.notes[i]&=~b;else S.notes[i]|=b;}
+    after();return;
+  }
+  const c=t[0];
   if(notesMode){
-    if(S.values[sel])return;
-    push();S.notes[sel]^=1<<d;
+    if(S.values[c])return;
+    push();S.notes[c]^=1<<d;
   }else{
     push();
-    if(S.values[sel]===d){S.values[sel]=0;}
-    else{S.values[sel]=d;S.notes[sel]=0;S.hinted[sel]=false;if(opts.clean)cleanNotes(sel,d);}
+    if(S.values[c]===d){S.values[c]=0;}
+    else{S.values[c]=d;S.notes[c]=0;S.hinted[c]=false;if(opts.clean)cleanNotes(c,d);}
   }
   after();
 }
 
 function erase(){
-  if(!editable())return;
-  if(!S.values[sel]&&!S.notes[sel])return;
+  const t=targets().filter(i=>S.values[i]||S.notes[i]);
+  if(!t.length)return;
   push();
-  if(S.values[sel]){S.values[sel]=0;S.hinted[sel]=false;}else S.notes[sel]=0;
+  for(const i of t){
+    if(S.values[i]){S.values[i]=0;S.hinted[i]=false;}else S.notes[i]=0;
+  }
   after();
 }
 
@@ -578,7 +622,7 @@ function hint(){
   const d=P.solution[cell];
   S.values[cell]=d;S.notes[cell]=0;S.hinted[cell]=true;S.hints=(S.hints||0)+1;
   if(opts.clean)cleanNotes(cell,d);
-  sel=cell;toast(why);after();
+  setSingle(cell);toast(why);after();
 }
 
 function check(){
@@ -617,7 +661,7 @@ function checkWin(){
   if(S.done)return;
   for(let i=0;i<64;i++)if(!value(i))return;
   for(let i=0;i<64;i++)if(value(i)!==P.solution[i]){toast('La grille est pleine, mais il reste des erreurs.');return;}
-  S.done=true;sel=-1;save();render();
+  S.done=true;setSingle(-1);save();render();
   const h=S.hints||0;
   $('#winText').textContent='Grille '+LABEL[P.difficulty].toLowerCase()+' terminée en '+fmt(S.elapsed)
     +(h?' avec '+h+(h>1?' indices.':' indice.'):', sans indice.');
@@ -634,7 +678,7 @@ async function newGame(force){
   if(id!==reqId)return;
   P=p;
   S={values:new Array(64).fill(0),notes:new Array(64).fill(0),hinted:new Array(64).fill(false),elapsed:0,done:false,hints:0};
-  undoS=[];redoS=[];sel=-1;notesMode=false;
+  undoS=[];redoS=[];setSingle(-1);notesMode=false;
   loading=false;$('#loading').classList.remove('on');
   layout();render();save();
 }
@@ -652,6 +696,7 @@ function setDiff(d){
 /* ---------- Écouteurs ---------- */
 padBtns.forEach(b=>b.addEventListener('click',()=>input(+b.dataset.d)));
 $('#bNotes').addEventListener('click',()=>{notesMode=!notesMode;render();});
+$('#bMulti').addEventListener('click',()=>{multiMode=!multiMode;render();});
 $('#bErase').addEventListener('click',erase);
 $('#bUndo').addEventListener('click',undo);
 $('#bRedo').addEventListener('click',redo);
@@ -681,15 +726,17 @@ document.addEventListener('keydown',e=>{
   if(k==='Backspace'||k==='Delete'||k==='0'){e.preventDefault();erase();return;}
   if(k==='n'||k==='N'){notesMode=!notesMode;render();return;}
   if(k==='h'||k==='H'){hint();return;}
+  if(k==='Escape'){if(selSet.size>1)setSingle(sel);else setSingle(-1);render();return;}
   const mv={ArrowUp:-8,ArrowDown:8,ArrowLeft:-1,ArrowRight:1}[k];
   if(mv!==undefined){
     e.preventDefault();
-    if(sel<0){sel=0;}
+    let s=sel;
+    if(s<0){s=0;}
     else{
-      const r=sel>>3,c=sel&7;
-      if(mv===-8&&r>0)sel-=8;else if(mv===8&&r<7)sel+=8;else if(mv===-1&&c>0)sel-=1;else if(mv===1&&c<7)sel+=1;
+      const r=s>>3,c=s&7;
+      if(mv===-8&&r>0)s-=8;else if(mv===8&&r<7)s+=8;else if(mv===-1&&c>0)s-=1;else if(mv===1&&c<7)s+=1;
     }
-    render();
+    setSingle(s);render();
   }
 });
 
