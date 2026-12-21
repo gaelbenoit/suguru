@@ -40,6 +40,7 @@ header.top{width:100%;display:flex;flex-wrap:wrap;gap:10px;align-items:center;ju
 .primary:hover{filter:brightness(1.06)}
 .status{width:var(--board);display:flex;justify-content:space-between;align-items:baseline;
   margin:12px 0 6px;color:var(--muted);font-weight:700;font-size:.9rem}
+#info.alert{color:var(--accent)}
 #timer{font-variant-numeric:tabular-nums;color:var(--text);font-size:1.05rem}
 
 /* ---------- Jeu ---------- */
@@ -57,11 +58,15 @@ header.top{width:100%;display:flex;flex-wrap:wrap;gap:10px;align-items:center;ju
   font-weight:900;font-size:calc(var(--board) / 8 * .54);line-height:1;color:var(--player);cursor:pointer}
 .cell:nth-child(1){border-top-left-radius:7px}.cell:nth-child(8){border-top-right-radius:7px}
 .cell:nth-child(57){border-bottom-left-radius:7px}.cell:nth-child(64){border-bottom-right-radius:7px}
-.cell.given{color:var(--given)}
+/* Couches superposées à la couleur de zone : sélection, hachures d'impasse, chiffre de départ */
+.cell{--n:linear-gradient(transparent,transparent);--l1:var(--n);--l2:var(--n);--l3:var(--n);background-image:var(--l1),var(--l2),var(--l3)}
+.cell.given{color:var(--given);--l3:linear-gradient(rgba(0,0,0,.34),rgba(0,0,0,.34))}
+.cell.dead{--l2:repeating-linear-gradient(45deg,rgba(0,0,0,.42) 0 4px,transparent 4px 11px)}
 .cell.peer::after{content:"";position:absolute;inset:0;background:rgba(255,255,255,.08);pointer-events:none}
-.cell.sel{background-image:linear-gradient(rgba(255,255,255,.3),rgba(255,255,255,.3))}
+.cell.sel{--l1:linear-gradient(rgba(255,255,255,.3),rgba(255,255,255,.3))}
+.cell.why{box-shadow:inset 0 0 0 3px var(--accent)}
 .cell.same .v{text-shadow:0 0 14px rgba(255,255,255,.7)}
-.cell.conflict .v{color:var(--bad)}
+.cell.conflict .v{display:grid;place-items:center;width:1.3em;height:1.3em;border-radius:50%;background:#fff;color:#c4122f;text-shadow:none}
 .cell.wrong::before{content:"";position:absolute;inset:0;background:var(--bad);animation:flash .7s ease-in-out 3;pointer-events:none}
 @keyframes flash{0%,100%{opacity:0}50%{opacity:.55}}
 .cell.hint::after{content:"";position:absolute;top:5px;right:5px;width:6px;height:6px;border-radius:50%;background:var(--accent)}
@@ -173,10 +178,11 @@ dialog .ghost{border:1px solid var(--line);background:none;padding:8px 14px;bord
         <button class="tool" id="bCheck" title="Vérifier"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>Vérifier</button>
       </div>
       <div class="more">
-        <button id="bAuto" title="Remplit les notes de toutes les cases vides">Notes auto</button>
+        <button id="bAuto" title="Remplit les notes des cases vides et retire les chiffres devenus impossibles, sans remettre ceux que vous avez éliminés">Notes auto</button>
         <button id="bReset">Recommencer</button>
       </div>
       <label class="opt"><input type="checkbox" id="oConf" checked> Signaler les conflits</label>
+      <label class="opt"><input type="checkbox" id="oDead" checked> Signaler les impasses</label>
       <label class="opt"><input type="checkbox" id="oClean" checked> Nettoyer les notes autour</label>
     </aside>
   </main>
@@ -189,7 +195,8 @@ dialog .ghost{border:1px solid var(--line);background:none;padding:8px 14px;bord
       <li>Deux cases qui se touchent, même par un coin, n'ont jamais le même chiffre.</li>
       <li>Chaque grille a une solution unique, trouvable par la seule logique, sans jamais deviner.</li>
     </ul>
-    <p>Sélection : un double-clic sur une case sélectionne toutes les cases vides de sa zone. <kbd>Ctrl</kbd>+clic (ou le bouton « Multi » sur téléphone) ajoute ou retire des cases. Quand plusieurs cases sont sélectionnées, les chiffres s'ajoutent en notes dans toutes à la fois ; un second appui les retire. <kbd>Échap</kbd> annule la sélection.</p>
+    <p>Sélection : un double-clic sur une case sélectionne toutes les cases vides de sa zone. <kbd>Ctrl</kbd>+clic (ou le bouton « Multi » sur téléphone) ajoute ou retire des cases. Quand plusieurs cases sont sélectionnées, les chiffres s'ajoutent en notes dans toutes à la fois ; un second appui les retire. Un chiffre déjà pris dans la zone ou par une case voisine n'est pas noté. <kbd>Échap</kbd> annule la sélection.</p>
+    <p>Impasses : si une zone n'a plus de place pour l'un de ses chiffres, elle est hachurée. C'est qu'un chiffre posé avant est faux. L'alerte se coupe avec « Signaler les impasses ».</p>
     <p>Clavier : <kbd>1</kbd>–<kbd>5</kbd> pour jouer, flèches pour se déplacer, <kbd>N</kbd> pour les notes, <kbd>Suppr</kbd> pour effacer, <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd>, <kbd>H</kbd> pour un indice. La partie en cours est gardée dans le navigateur.</p>
   </details>
 </div>
@@ -296,7 +303,12 @@ function suguruCore(){
      niveau 1 : singletons (une seule valeur possible / une seule place dans la zone)
      niveau 2 : + exclusion par voisinage (toutes les places d'un chiffre dans une zone touchent la même case)
      niveau 3 : + groupes fermés dans une zone et paires de cases voisines */
-  function logicSolve(regionOf,regions,givens,level,firstOnly){
+  /* why (facultatif) : reçoit, pour chaque chiffre éliminé par un raisonnement avancé, la raison de l'élimination. */
+  function logicSolve(regionOf,regions,givens,level,firstOnly,why){
+    const cut=(x,m,type,cells,mask)=>{
+      const gone=cand[x]&m;cand[x]&=~m;
+      if(why)for(let v=1;v<=5;v++)if(gone&(1<<v)&&!why[x*8+v])why[x*8+v]={type,cells:cells.slice(),mask};
+    };
     const cand=new Uint8Array(NN),done=new Uint8Array(NN),via=new Uint8Array(NN);
     for(let i=0;i<NN;i++){const s=regions[regionOf[i]].length;cand[i]=givens[i]?(1<<givens[i]):((1<<(s+1))-2);}
     let used=0;
@@ -336,7 +348,7 @@ function suguruCore(){
             for(const x of NB[h[0]]){
               if(regionOf[x]===r||!(cand[x]&b))continue;
               let ok=true;for(let k=1;k<h.length;k++)if(!NBSET[h[k]].has(x)){ok=false;break;}
-              if(ok){cand[x]&=~b;found=true;}
+              if(ok){cut(x,b,'block',h,b);found=true;}
             }
           }
         }
@@ -350,7 +362,7 @@ function suguruCore(){
             const k=POP[mask];if(k<2)continue;
             let u=0;for(let t=0;t<n;t++)if(mask&(1<<t))u|=cand[un[t]];
             if(POP[u]!==k)continue;
-            for(let t=0;t<n;t++)if(!(mask&(1<<t))&&(cand[un[t]]&u)){cand[un[t]]&=~u;found=true;}
+            for(let t=0;t<n;t++)if(!(mask&(1<<t))&&(cand[un[t]]&u)){cut(un[t],u,'group',un.filter((_,q)=>mask&(1<<q)),u);found=true;}
           }
         }
         for(let i=0;i<NN;i++){
@@ -358,8 +370,8 @@ function suguruCore(){
           for(const j of NB[i]){
             if(j<=i||cand[j]!==cand[i])continue;
             const u=cand[i];
-            for(const x of NB[i])if(x!==j&&NBSET[j].has(x)&&(cand[x]&u)){cand[x]&=~u;found=true;}
-            if(regionOf[i]===regionOf[j])for(const x of regions[regionOf[i]])if(x!==i&&x!==j&&(cand[x]&u)){cand[x]&=~u;found=true;}
+            for(const x of NB[i])if(x!==j&&NBSET[j].has(x)&&(cand[x]&u)){cut(x,u,'pair',[i,j],u);found=true;}
+            if(regionOf[i]===regionOf[j])for(const x of regions[regionOf[i]])if(x!==i&&x!==j&&(cand[x]&u)){cut(x,u,'group',[i,j],u);found=true;}
           }
         }
         if(found){used=3;continue;}
@@ -416,13 +428,34 @@ function suguruCore(){
     return fallback;
   }
 
-  /* Trouve la prochaine case déductible à partir des chiffres connus (justes). */
-  function hint(regionOf,regions,known){
-    const r=logicSolve(regionOf,regions,known,3,true);
-    return r.first!=null?r:null;
+  /* Chiffres encore possibles dans une case, d'après les seuls chiffres posés (masque de bits). */
+  function possible(regionOf,regions,known,i){
+    const R=regions[regionOf[i]];let m=(1<<(R.length+1))-2;
+    for(const j of R)if(j!==i&&known[j])m&=~(1<<known[j]);
+    for(const j of NB[i])if(known[j])m&=~(1<<known[j]);
+    return m;
   }
 
-  return {N,NB,ORTH,generate,hint,logicSolve};
+  /* Prochaine case déductible à partir des chiffres connus (justes), la plus simple d'abord.
+     tech : 'single' ou 'hidden' (visible directement), sinon 'advanced' avec les raisons utiles. */
+  function hint(regionOf,regions,known){
+    const pos=new Array(NN).fill(0);
+    for(let i=0;i<NN;i++)if(!known[i])pos[i]=possible(regionOf,regions,known,i);
+    for(let i=0;i<NN;i++)if(POP[pos[i]]===1)return {first:i,value:low(pos[i]),tech:'single'};
+    for(const R of regions)for(let v=1;v<=R.length;v++){
+      const c=R.filter(j=>pos[j]&(1<<v));
+      if(c.length===1)return {first:c[0],value:v,tech:'hidden'};
+    }
+    const why=new Array(NN*8),r=logicSolve(regionOf,regions,known,3,true,why);
+    if(r.first==null)return null;
+    const reasons=[];
+    if(r.tech==='hidden'){
+      for(const j of regions[regionOf[r.first]])if(j!==r.first&&(pos[j]&(1<<r.value))&&why[j*8+r.value])reasons.push(Object.assign({at:j,digit:r.value},why[j*8+r.value]));
+    }else for(let v=1;v<=5;v++)if(v!==r.value&&(pos[r.first]&(1<<v))&&why[r.first*8+v])reasons.push(Object.assign({at:r.first,digit:v},why[r.first*8+v]));
+    return {first:r.first,value:r.value,tech:'advanced',by:r.tech,reasons};
+  }
+
+  return {N,NB,ORTH,generate,hint,logicSolve,possible};
 }
 
 /* ======================================================================
@@ -435,22 +468,23 @@ const KEY='suguru.v1';
 const PALETTE=['#a8283d','#1e3c84','#557f25','#7d2c83','#18756c','#b5602a','#4e5b6e'];
 const LABEL={facile:'Facile',moyen:'Moyen',difficile:'Difficile'};
 let P=null,S=null,sel=-1,selSet=new Set(),multiMode=false,lastTap={i:-1,t:0},notesMode=false,undoS=[],redoS=[],diff='moyen',loading=false,reqId=0;
-let flash=new Set(),flashT=0,toastT=0;
-let opts={conflicts:true,clean:true};
+let flash=new Set(),flashT=0,toastT=0,whyCells=new Set(),whyT=0;
+let opts={conflicts:true,dead:true,clean:true};
 
 /* ---------- Génération dans un Worker ---------- */
 let worker=null;
 try{
-  const src='const core=('+suguruCore.toString()+')();onmessage=function(e){postMessage(core.generate(e.data));};';
+  const src='const core=('+suguruCore.toString()+')();onmessage=function(e){postMessage({id:e.data.id,p:core.generate(e.data.d)});};';
   worker=new Worker(URL.createObjectURL(new Blob([src],{type:'text/javascript'})));
 }catch(e){worker=null;}
-function requestPuzzle(d){
+/* Chaque demande a un numéro : la réponse d'une demande abandonnée est ignorée. */
+function requestPuzzle(d,id){
   return new Promise(res=>{
     const local=()=>setTimeout(()=>res(core.generate(d)),30);
     if(!worker)return local();
-    worker.onmessage=e=>res(e.data);
+    worker.onmessage=e=>{if(e.data.id===id)res(e.data.p);};
     worker.onerror=()=>{worker=null;local();};
-    worker.postMessage(d);
+    worker.postMessage({id,d});
   });
 }
 
@@ -491,9 +525,27 @@ function conflicts(){
   return bad;
 }
 
+const board=()=>P.givens.map((g,i)=>g||S.values[i]);
+const possible=(i,k)=>core.possible(P.regionOf,P.regions,k||board(),i);
+
+/* Impasses : un chiffre de la zone n'a plus de place, ou une case n'accepte plus aucun chiffre. */
+function deadEnds(){
+  const cells=new Set(),k=board(),pos=k.map((v,i)=>v?0:possible(i,k));let msg='',n=0;
+  for(const R of P.regions){
+    const lost=[];
+    for(let v=1;v<=R.length;v++)if(!R.some(i=>k[i]===v)&&!R.some(i=>pos[i]&(1<<v)))lost.push(v);
+    const stuck=R.filter(i=>!k[i]&&!pos[i]);
+    if(!lost.length&&!stuck.length)continue;
+    n++;for(const i of lost.length?R:stuck)cells.add(i);
+    if(!msg)msg=lost.length?'Plus de place pour le '+lost[0]+' (zone hachurée)':'Case hachurée : aucun chiffre possible';
+  }
+  return {cells,msg:n>1?'Impasse dans '+n+' zones (hachurées)':msg};
+}
+
 function render(){
   if(!P)return;
   const bad=opts.conflicts?conflicts():new Set();
+  const dead=opts.dead&&!S.done&&!bad.size?deadEnds():{cells:new Set(),msg:''};
   const single=selSet.size===1&&sel>=0;
   const sv=single?value(sel):0;
   const peers=new Set();
@@ -502,6 +554,7 @@ function render(){
     const el=cellEls[i],v=value(i),g=!!P.givens[i];
     el.className='cell'+(g?' given':'')+(selSet.has(i)?' sel':'')+(peers.has(i)&&i!==sel?' peer':'')
       +(sv&&v===sv&&i!==sel?' same':'')+(bad.has(i)&&!g?' conflict':'')+(flash.has(i)?' wrong':'')
+      +(dead.cells.has(i)?' dead':'')+(whyCells.has(i)?' why':'')
       +(S.hinted[i]&&!g&&v?' hint':'');
     let h='';
     if(v)h='<span class="v">'+v+'</span>';
@@ -521,7 +574,8 @@ function render(){
   $('#bMulti').setAttribute('aria-pressed',String(multiMode));
   $('#panel').classList.toggle('notes-on',notesMode||selSet.size>1);
   $('#bUndo').disabled=!undoS.length;$('#bRedo').disabled=!redoS.length;
-  $('#info').textContent=LABEL[P.difficulty]+' · '+P.clues+' chiffres donnés';
+  $('#info').textContent=dead.msg||LABEL[P.difficulty]+' · '+P.clues+' chiffres donnés';
+  $('#info').classList.toggle('alert',!!dead.msg);
   $('#timer').textContent=fmt(S.elapsed);
 }
 
@@ -579,17 +633,21 @@ function input(d){
   const t=targets();
   if(!t.length)return;
   if(selSet.size>1){
-    // Plusieurs cases : le chiffre s'ajoute en note partout (ou se retire s'il y est déjà partout)
-    const tt=t.filter(i=>!S.values[i]&&d<=size(i));
-    if(!tt.length)return;
-    const b=1<<d,all=tt.every(i=>S.notes[i]&b);
+    // Plusieurs cases : le chiffre s'ajoute en note là où il est encore possible (ou se retire s'il y est déjà partout)
+    const b=1<<d,k=board(),open=t.filter(i=>!S.values[i]),can=open.filter(i=>possible(i,k)&b);
+    const add=can.filter(i=>!(S.notes[i]&b)),del=open.filter(i=>S.notes[i]&b);
+    if(!add.length&&!del.length){if(open.length)toast('Le '+d+' n\u2019est possible dans aucune de ces cases.');return;}
     push();
-    for(const i of tt){if(all)S.notes[i]&=~b;else S.notes[i]|=b;}
+    if(add.length)for(const i of add)S.notes[i]|=b;else for(const i of del)S.notes[i]&=~b;
     after();return;
   }
   const c=t[0];
+  if(d>size(c)&&!(S.notes[c]&(1<<d))){
+    toast(size(c)===1?'Cette zone n\u2019a qu\u2019une case : c\u2019est forcément un 1.':'Cette zone a '+size(c)+' cases : seulement les chiffres de 1 à '+size(c)+'.');return;
+  }
   if(notesMode){
     if(S.values[c])return;
+    if(!(S.notes[c]&(1<<d))&&!(possible(c)&(1<<d))){toast('Le '+d+' est déjà pris dans la zone ou par une case voisine.');return;}
     push();S.notes[c]^=1<<d;
   }else{
     push();
@@ -612,50 +670,61 @@ function erase(){
 function undo(){if(!undoS.length||S.done)return;redoS.push(snap());restore(undoS.pop());after();}
 function redo(){if(!redoS.length||S.done)return;undoS.push(snap());restore(redoS.pop());after();}
 
+const list=m=>{const a=[1,2,3,4,5].filter(v=>m&(1<<v));return a.length>1?a.slice(0,-1).join(', ')+' et '+a[a.length-1]:String(a[0]);};
+function explain(h){
+  if(h.tech==='hidden')return 'Dans cette zone, le '+h.value+' ne peut aller qu\u2019ici.';
+  if(h.tech==='single')return 'Une seule valeur est encore possible dans cette case.';
+  const r=h.reasons[0],here=r&&r.at===h.first;
+  if(!r)return 'Ce chiffre demande d\u2019enchaîner plusieurs déductions.';
+  const where=here?'ici':'dans une autre case de la zone';
+  const key=r.type==='block'
+    ?'dans la zone encadrée, le '+r.digit+' touche forcément '+(here?'cette case':'une autre case de la zone')+', donc pas de '+r.digit+' '+where+'.'
+    :'les cases encadrées se partagent '+list(r.mask)+', donc pas de '+r.digit+' '+where+'.';
+  return h.reasons.length>1?'Plusieurs déductions à enchaîner. L\u2019une d\u2019elles : '+key:'Il faut regarder autour : '+key;
+}
+
+function wrongCells(){
+  const w=new Set();
+  for(let i=0;i<64;i++)if(!P.givens[i]&&S.values[i]&&S.values[i]!==P.solution[i])w.add(i);
+  return w;
+}
+function flashCells(w){
+  flash=w;render();clearTimeout(flashT);
+  flashT=setTimeout(()=>{flash=new Set();render();},2200);
+}
+
 function hint(){
   if(!P||S.done||loading)return;
-  const known=new Array(64);
-  for(let i=0;i<64;i++){const v=value(i);known[i]=v&&v===P.solution[i]?v:0;}
-  const h=core.hint(P.regionOf,P.regions,known);
-  let cell,why;
-  if(h){
-    cell=h.first;
-    why=h.tech==='hidden'
-      ?'Dans cette zone, le '+h.value+' ne peut aller qu\u2019ici.'
-      :'Une seule valeur est encore possible dans cette case.';
-  }else{
-    const pool=[];for(let i=0;i<64;i++)if(!P.givens[i]&&S.values[i]!==P.solution[i])pool.push(i);
-    if(!pool.length)return;
-    cell=pool[(Math.random()*pool.length)|0];why='Petit coup de pouce.';
+  const w=wrongCells();
+  if(w.size){ // un indice posé sur une erreur n'aiderait pas : on montre d'abord l'erreur
+    toast(w.size===1?'Il y a d\u2019abord une erreur à corriger.':'Il y a d\u2019abord '+w.size+' erreurs à corriger.');
+    flashCells(w);return;
   }
+  const h=core.hint(P.regionOf,P.regions,board());
+  if(!h)return;
   push();
-  const d=P.solution[cell];
+  const cell=h.first,d=h.value;
   S.values[cell]=d;S.notes[cell]=0;S.hinted[cell]=true;S.hints=(S.hints||0)+1;
   if(opts.clean)cleanNotes(cell,d);
-  setSingle(cell);toast(why);after();
+  const msg=explain(h),ms=toast(msg);
+  whyCells=new Set(h.reasons&&h.reasons[0]?h.reasons[0].cells:[]);clearTimeout(whyT);
+  if(whyCells.size)whyT=setTimeout(()=>{whyCells=new Set();render();},ms);
+  setSingle(cell);after();
 }
 
 function check(){
   if(!P||S.done||loading)return;
-  flash=new Set();
-  for(let i=0;i<64;i++)if(!P.givens[i]&&S.values[i]&&S.values[i]!==P.solution[i])flash.add(i);
-  const n=flash.size;
+  const w=wrongCells(),n=w.size;
   toast(n?(n===1?'Il y a 1 erreur.':'Il y a '+n+' erreurs.'):'Aucune erreur pour l\u2019instant.');
-  render();clearTimeout(flashT);
-  flashT=setTimeout(()=>{flash=new Set();render();},2200);
+  flashCells(w);
 }
 
+/* Remplit les cases sans note ; dans les autres, retire seulement ce qui est devenu impossible. */
 function autoNotes(){
   if(!P||S.done||loading)return;
-  push();
-  for(let i=0;i<64;i++){
-    if(value(i)){continue;}
-    let m=(1<<(size(i)+1))-2;
-    for(const j of P.regions[P.regionOf[i]]){const v=value(j);if(v)m&=~(1<<v);}
-    for(const j of core.NB[i]){const v=value(j);if(v)m&=~(1<<v);}
-    S.notes[i]=m;
-  }
-  after();
+  const k=board(),next=S.notes.map((n,i)=>{if(k[i])return n;const m=possible(i,k);return n&m||m;});
+  if(next.every((n,i)=>n===S.notes[i])){toast('Vos notes sont déjà à jour.');return;}
+  push();S.notes=next;after();
 }
 
 function reset(){
@@ -673,29 +742,34 @@ function checkWin(){
   for(let i=0;i<64;i++)if(value(i)!==P.solution[i]){toast('La grille est pleine, mais il reste des erreurs.');return;}
   S.done=true;setSingle(-1);save();render();
   const h=S.hints||0;
-  $('#winText').textContent='Grille '+LABEL[P.difficulty].toLowerCase()+' terminée en '+fmt(S.elapsed)
+  $('#winText').textContent='Grille de niveau '+LABEL[P.difficulty].toLowerCase()+' terminée en '+fmt(S.elapsed)
     +(h?' avec '+h+(h>1?' indices.':' indice.'):', sans indice.');
   const dlg=$('#win');
   if(dlg.showModal)dlg.showModal();else dlg.setAttribute('open','');
 }
 
+/* Une partie en cours, avec des chiffres ou seulement des notes, ne s'abandonne pas sans confirmation. */
+function hasWork(){return !loading&&P&&S&&!S.done&&(S.values.some(v=>v)||S.notes.some(v=>v));}
+
 async function newGame(force){
-  if(!force&&P&&S&&!S.done&&S.values.some(v=>v)&&!confirm('Abandonner la grille en cours ?'))return;
-  const id=++reqId;
+  if(!force&&hasWork()&&!confirm('Abandonner la grille en cours ?'))return;
+  const id=++reqId,d=diff;
   loading=true;$('#loading').classList.add('on');
   let p=null;
-  while(!p)p=await requestPuzzle(diff);
+  while(!p)p=await requestPuzzle(d,id);
   if(id!==reqId)return;
   P=p;
   S={values:new Array(64).fill(0),notes:new Array(64).fill(0),hinted:new Array(64).fill(false),elapsed:0,done:false,hints:0};
-  undoS=[];redoS=[];setSingle(-1);notesMode=false;
+  undoS=[];redoS=[];setSingle(-1);notesMode=false;whyCells=new Set();flash=new Set();
   loading=false;$('#loading').classList.remove('on');
   layout();render();save();
 }
 
 function toast(msg){
   const t=$('#toast');t.textContent=msg;t.classList.add('on');
-  clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('on'),2400);
+  const ms=Math.max(2400,msg.length*75);
+  clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('on'),ms);
+  return ms;
 }
 
 function setDiff(d){
@@ -718,10 +792,11 @@ $('#bNew').addEventListener('click',()=>newGame(false));
 document.querySelectorAll('.diff button').forEach(b=>b.addEventListener('click',()=>{
   if(b.dataset.diff===diff)return;
   const prev=diff;setDiff(b.dataset.diff);
-  if(P&&S&&!S.done&&S.values.some(v=>v)&&!confirm('Passer en '+LABEL[diff].toLowerCase()+' et abandonner la grille en cours ?')){setDiff(prev);return;}
+  if(hasWork()&&!confirm('Passer en '+LABEL[diff].toLowerCase()+' et abandonner la grille en cours ?')){setDiff(prev);return;}
   newGame(true);
 }));
 $('#oConf').addEventListener('change',e=>{opts.conflicts=e.target.checked;render();save();});
+$('#oDead').addEventListener('change',e=>{opts.dead=e.target.checked;render();save();});
 $('#oClean').addEventListener('change',e=>{opts.clean=e.target.checked;save();});
 $('#bWinClose').addEventListener('click',()=>$('#win').close());
 $('#bWinNew').addEventListener('click',()=>{$('#win').close();newGame(true);});
@@ -763,7 +838,7 @@ setInterval(()=>{
 
 /* ---------- Démarrage ---------- */
 if(load()){
-  setDiff(diff);$('#oConf').checked=opts.conflicts;$('#oClean').checked=opts.clean;
+  setDiff(diff);$('#oConf').checked=opts.conflicts;$('#oDead').checked=opts.dead;$('#oClean').checked=opts.clean;
   layout();render();
 }else{
   setDiff('moyen');newGame(true);
